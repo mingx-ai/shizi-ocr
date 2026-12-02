@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AssemblyName>Shizi</AssemblyName>
+    <Product>拾字</Product>
+    <Version>1.0.0</Version>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\Shizi.ico</ApplicationIcon>
+    <SatelliteResourceLanguages>en;zh-Hans;zh-Hant</SatelliteResourceLanguages>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(ShiziSmoke)' == 'true'">
+    <DefineConstants>$(DefineConstants);SHIZI_SMOKE</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(ShiziSmoke)' == 'true'">
+    <Compile Include="..\Smoke\ReleaseSmoke.cs" Link="ReleaseSmoke.cs" />
+  </ItemGroup>
+</Project>

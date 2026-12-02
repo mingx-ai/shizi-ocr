@@ -1,0 +1,36 @@
+name: Windows MSIX
+on:
+  push:
+    branches: [main, 'codex/windows-port']
+    paths: ['Windows/**', 'Scripts/build-windows.ps1', '.github/workflows/windows.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package-and-test:
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build and sign self-contained x64 release
+        shell: pwsh
+        run: ./Scripts/build-windows.ps1 -CreateTestCertificate -OutputDirectory "$env:RUNNER_TEMP/release"
+      - name: Build packaged OCR tests with the same certificate
+        shell: pwsh
+        run: |
+          $cert = [Security.Cryptography.X509Certificates.X509Certificate2]::new("$env:RUNNER_TEMP/release/Shizi-Publisher.cer")
+          ./Scripts/build-windows.ps1 -SigningThumbprint $cert.Thumbprint -Smoke -OutputDirectory "$env:RUNNER_TEMP/smoke"
+      - name: Install packages, launch release and verify real OCR on Windows 11
+        shell: pwsh
+        run: ./Windows/Smoke/Test-Packages.ps1 -ReleaseDir "$env:RUNNER_TEMP/release" -SmokeDir "$env:RUNNER_TEMP/smoke"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: ${{ runner.temp }}/release/
+          if-no-files-found: error
+          retention-days: 7
