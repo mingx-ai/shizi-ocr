@@ -25,15 +25,17 @@ internal static class PickerSmoke
     };
     private static readonly TimeSpan StepTimeout = TimeSpan.FromSeconds(8);
 
-    public static Task RunAsync()
+    private sealed record Reference(Point Origin, int[] Pixels, int Tolerance, string Method);
+
+    public static Task<string> RunAsync()
     {
         if (!Environment.GetCommandLineArgs().Contains("--ci-disposable-desktop", StringComparer.Ordinal))
             throw new InvalidOperationException("The picker smoke test requires the disposable CI desktop.");
         var dispatcher = System.Windows.Application.Current.Dispatcher;
-        return dispatcher.InvokeAsync<Task>(RunOnDesktopAsync).Task.Unwrap().WaitAsync(TimeSpan.FromSeconds(30));
+        return dispatcher.InvokeAsync<Task<string>>(RunOnDesktopAsync).Task.Unwrap().WaitAsync(TimeSpan.FromSeconds(30));
     }
 
-    private static async Task RunOnDesktopAsync()
+    private static async Task<string> RunOnDesktopAsync()
     {
         var area = Forms.Screen.PrimaryScreen?.WorkingArea ?? throw new InvalidOperationException("No primary monitor.");
         var size = new Size(180, 112);
@@ -73,46 +75,105 @@ internal static class PickerSmoke
         fixture.Refresh();
         await painted.Task.WaitAsync(StepTimeout);
 
-        await ExercisePickerAsync(fixture, cancel: false);
-        await ExercisePickerAsync(fixture, cancel: true);
+        var reference = await FindReferenceAsync(fixture, area);
+        await ExercisePickerAsync(reference, cancel: false);
+        await ExercisePickerAsync(reference, cancel: true);
+        return reference.Method;
     }
 
-    private static async Task<string> WaitForDesktopPixelsAsync(Forms.Form fixture, Point origin)
+    private static async Task<Reference> FindReferenceAsync(Forms.Form fixture, Rectangle area)
     {
-        var points = Corners.Select(p => new Point(origin.X + p.X, origin.Y + p.Y)).ToArray();
-        var timer = Stopwatch.StartNew();
-        string details;
-        do
+        var positions = new[] { fixture.Location, new Point(area.Left + (area.Width - fixture.Width) / 4,
+            area.Top + (area.Height - fixture.Height) / 4) };
+        foreach (var position in positions)
         {
-            // WM_PAINT can finish before DWM presents the new window on the desktop.
-            await Task.Delay(50);
-            nint dc = GetDC(0);
-            if (dc == 0) throw new InvalidOperationException("Could not open the CI desktop DC.");
-            Color[] colors;
-            try
+            if (!SetWindowPos(fixture.Handle, -1, position.X, position.Y, fixture.Width, fixture.Height, 0x0040))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            fixture.Refresh();
+            var origin = fixture.PointToScreen(Sample.Location);
+            var timer = Stopwatch.StartNew();
+            do
             {
-                colors = points.Select(p =>
+                await Task.Delay(50);
+                var corners = ReadDesktopCorners(origin);
+                if (corners.Select(rgb => Color.FromArgb(rgb)).Zip(Colors, (a, b) => ColorsMatch(a, b, 8)).All(match => match))
                 {
-                    uint bgr = GetPixel(dc, p.X, p.Y);
-                    if (bgr == uint.MaxValue) throw new InvalidOperationException($"GetPixel failed at {p}.");
-                    return Color.FromArgb((int)(bgr & 255), (int)((bgr >> 8) & 255), (int)((bgr >> 16) & 255));
-                }).ToArray();
+                    var pixels = new int[Sample.Width * Sample.Height];
+                    for (int y = 0; y < Sample.Height; y++)
+                        for (int x = 0; x < Sample.Width; x++)
+                            pixels[y * Sample.Width + x] = Colors[(Sample.X + x >= DividerX ? 1 : 0) +
+                                (Sample.Y + y >= DividerY ? 2 : 0)].ToArgb() & 0xffffff;
+                    return new Reference(origin, pixels, 8, "rendered four-color window");
+                }
+            } while (timer.ElapsedMilliseconds < 650);
+        }
+
+        // The hosted runner can have a permanent foreground surface above ordinary topmost windows.
+        // Read a small, stable, nonuniform rectangle independently of the picker's CAPTUREBLT code.
+        var candidates = new System.Collections.Generic.List<Point> { fixture.PointToScreen(Sample.Location) };
+        var screen = Forms.Screen.FromHandle(fixture.Handle).Bounds;
+        foreach (double y in new[] { .5, .25, .75, .02, .98 })
+            foreach (double x in new[] { .5, .25, .75, .02, .98 })
+                candidates.Add(new Point(screen.X + (int)((screen.Width - Sample.Width) * x),
+                    screen.Y + (int)((screen.Height - Sample.Height) * y)));
+        string details = "";
+        foreach (var origin in candidates.Distinct())
+        {
+            int[] pixels = ReadDesktopRaster(origin);
+            int[] corners = ReadDesktopCorners(origin);
+            bool variedX = false, variedY = false;
+            for (int i = 0; i < pixels.Length; i++)
+            {
+                variedX |= i % Sample.Width != 0 && pixels[i - 1] != pixels[i];
+                variedY |= i >= Sample.Width && pixels[i - Sample.Width] != pixels[i];
             }
-            finally { ReleaseDC(0, dc); }
-            details = $"fixture=0x{fixture.Handle:X} bounds={fixture.Bounds} client={fixture.ClientSize} " +
-                $"client origin={fixture.PointToScreen(Point.Empty)} sample origin={origin} DPI={fixture.DeviceDpi} " +
-                $"screen={Forms.Screen.FromHandle(fixture.Handle).Bounds} cursor={Forms.Cursor.Position}; desktop probes=" +
-                string.Join(", ", points.Select((p, i) => $"{p}:#{colors[i].ToArgb() & 0xffffff:X6}@0x{WindowFromPoint(p):X}"));
-            if (colors.Zip(Colors, ColorsMatch).All(match => match)) return details;
-        } while (timer.Elapsed < TimeSpan.FromSeconds(5));
-        throw new InvalidOperationException("The four fixture quadrants did not become visible on the CI desktop. " + details);
+            bool probesMatch = Corners.Select(p => pixels[p.Y * Sample.Width + p.X]).SequenceEqual(corners);
+            details = $"origin={origin}, screen={screen}, horiz/vert variation={variedX}/{variedY}, " +
+                $"GetPixel matches={probesMatch}, probes={string.Join(",", corners.Select(c => c.ToString("X6")))}";
+            if (!variedX || !variedY || !probesMatch) continue;
+            await Task.Delay(70);
+            int[] next = ReadDesktopRaster(origin);
+            if (pixels.SequenceEqual(next))
+                return new Reference(origin, next, 0, "visible CI desktop, CopyFromScreen/GetPixel exact RGB");
+        }
+        throw new InvalidOperationException("Could not verify a stable, varied visible CI desktop reference. " + details);
     }
 
-    private static async Task ExercisePickerAsync(Forms.Form fixture, bool cancel)
+    private static int[] ReadDesktopRaster(Point origin)
     {
-        Point last = fixture.PointToScreen(Sample.Location);
-        Point first = fixture.PointToScreen(new Point(Sample.Right - 1, Sample.Bottom - 1));
-        string details = await WaitForDesktopPixelsAsync(fixture, last);
+        using var bitmap = new Bitmap(Sample.Width, Sample.Height, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
+        using (var graphics = Graphics.FromImage(bitmap))
+            graphics.CopyFromScreen(origin, Point.Empty, Sample.Size, CopyPixelOperation.SourceCopy);
+        var pixels = new int[Sample.Width * Sample.Height];
+        for (int y = 0; y < Sample.Height; y++)
+            for (int x = 0; x < Sample.Width; x++)
+                pixels[y * Sample.Width + x] = bitmap.GetPixel(x, y).ToArgb() & 0xffffff;
+        return pixels;
+    }
+
+    private static int[] ReadDesktopCorners(Point origin)
+    {
+        nint dc = GetDC(0);
+        if (dc == 0) throw new InvalidOperationException("Could not open the CI desktop DC.");
+        try
+        {
+            return Corners.Select(p =>
+            {
+                uint bgr = GetPixel(dc, origin.X + p.X, origin.Y + p.Y);
+                if (bgr == uint.MaxValue) throw new InvalidOperationException($"GetPixel failed in {origin}.");
+                return (int)(((bgr & 255) << 16) | (bgr & 0xff00) | ((bgr >> 16) & 255));
+            }).ToArray();
+        }
+        finally { ReleaseDC(0, dc); }
+    }
+
+    private static async Task ExercisePickerAsync(Reference reference, bool cancel)
+    {
+        Point last = reference.Origin;
+        Point first = new(last.X + Sample.Width - 1, last.Y + Sample.Height - 1);
+        string details = $"reference={reference.Method}; origin={last}, cursor={Forms.Cursor.Position}, " +
+            $"window at origin=0x{WindowFromPoint(last):X}, reference corners=" +
+            string.Join(",", Corners.Select(p => reference.Pixels[p.Y * Sample.Width + p.X].ToString("X6")));
         var existing = Forms.Application.OpenForms.Cast<Forms.Form>().ToHashSet();
         var pick = ScreenPicker.PickAsync();
         try
@@ -144,7 +205,7 @@ internal static class PickerSmoke
             }
             else
             {
-                CheckPixels(result ?? throw new InvalidOperationException("The synthetic drag was cancelled."));
+                CheckPixels(result ?? throw new InvalidOperationException("The synthetic drag was cancelled."), reference);
             }
         }
         catch (Exception error)
@@ -158,7 +219,7 @@ internal static class PickerSmoke
         }
     }
 
-    private static void CheckPixels(BitmapSource image)
+    private static void CheckPixels(BitmapSource image, Reference reference)
     {
         if (!image.IsFrozen || image.PixelWidth != Sample.Width || image.PixelHeight != Sample.Height)
             throw new InvalidOperationException($"Unexpected selection: {image.PixelWidth} x {image.PixelHeight}, frozen={image.IsFrozen}.");
@@ -168,9 +229,9 @@ internal static class PickerSmoke
         {
             for (int x = 0; x < Sample.Width; x++)
             {
-                var expected = Colors[(Sample.X + x >= DividerX ? 1 : 0) + (Sample.Y + y >= DividerY ? 2 : 0)];
+                var expected = Color.FromArgb(reference.Pixels[y * Sample.Width + x]);
                 var actual = Color.FromArgb(pixels[y * Sample.Width + x]);
-                if (!ColorsMatch(actual, expected))
+                if (!ColorsMatch(actual, expected, reference.Tolerance))
                 {
                     string corners = string.Join(", ", Corners.Select(p => $"#{pixels[p.Y * Sample.Width + p.X] & 0xffffff:X6}"));
                     throw new InvalidOperationException($"Pixel ({x},{y}): expected {expected}, received {actual}. Crop corner colors={corners}.");
@@ -180,8 +241,8 @@ internal static class PickerSmoke
     }
 
     // 16-bit remote desktops can quantize individual color channels.
-    private static bool ColorsMatch(Color a, Color b) =>
-        Math.Abs(a.R - b.R) <= 8 && Math.Abs(a.G - b.G) <= 8 && Math.Abs(a.B - b.B) <= 8;
+    private static bool ColorsMatch(Color a, Color b, int tolerance) =>
+        Math.Abs(a.R - b.R) <= tolerance && Math.Abs(a.G - b.G) <= tolerance && Math.Abs(a.B - b.B) <= tolerance;
 
     private static nint Coordinates(Point point) => (point.Y << 16) | (point.X & 0xffff);
 
@@ -205,6 +266,9 @@ internal static class PickerSmoke
 
     [DllImport("gdi32.dll")]
     private static extern uint GetPixel(nint dc, int x, int y);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetWindowPos(nint window, nint after, int x, int y, int width, int height, uint flags);
 
     [DllImport("user32.dll")]
     private static extern nint WindowFromPoint(Point point);
