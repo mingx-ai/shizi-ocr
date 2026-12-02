@@ -27,9 +27,9 @@ jobs:
           $cert = [Security.Cryptography.X509Certificates.X509Certificate2]::new("$env:RUNNER_TEMP/release/Shizi-Publisher.cer")
           ./Scripts/build-windows.ps1 -SigningThumbprint $cert.Thumbprint -Smoke -OutputDirectory "$env:RUNNER_TEMP/smoke"
       - name: Install Chinese OCR language for the bilingual check
+        if: startsWith(github.ref, 'refs/tags/windows-v')
         shell: pwsh
-        timeout-minutes: 7
-        continue-on-error: true
+        timeout-minutes: 15
         run: |
           foreach ($feature in 'Language.Basic~~~zh-CN~0.0.1.0', 'Language.OCR~~~zh-CN~0.0.1.0') {
             if ((Get-WindowsCapability -Online -Name $feature).State -ne 'Installed') {

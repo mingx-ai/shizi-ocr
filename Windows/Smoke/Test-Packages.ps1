@@ -49,6 +49,8 @@ try {
             $lines = @(Get-Content $report -Encoding UTF8)
             $lines | Write-Host
             if ($lines[0] -ne 'PASS') { throw 'Packaged OCR test failed.' }
+            if ($argsForApp -and !($lines -like 'PASS actual screen picker*')) { throw 'CI desktop picker check was skipped.' }
+            if ($env:GITHUB_REF -like 'refs/tags/windows-v*' -and !($lines -like 'PASS Chinese OCR*')) { throw 'Release needs the Chinese OCR check.' }
         }
     }
 } finally {

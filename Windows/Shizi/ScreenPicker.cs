@@ -175,8 +175,9 @@ internal static class ScreenPicker
             Rectangle b = MonitorBounds;
             snapshot = new Bitmap(b.Width, b.Height, PixelFormat.Format32bppRgb);
             using var graphics = Graphics.FromImage(snapshot);
-            using var desktop = Graphics.FromHwnd(IntPtr.Zero);
-            nint source = desktop.GetHdc();
+            // A screen DC has its origin in desktop pixels, including for secondary monitors.
+            nint source = GetDC(0);
+            if (source == 0) throw new InvalidOperationException("未能读取桌面图像。");
             try
             {
                 nint destination = graphics.GetHdc();
@@ -188,7 +189,7 @@ internal static class ScreenPicker
                 }
                 finally { graphics.ReleaseHdc(destination); }
             }
-            finally { desktop.ReleaseHdc(source); }
+            finally { ReleaseDC(0, source); }
         }
 
         public void InvalidateRegion(Rectangle desktopRegion)
@@ -293,6 +294,12 @@ internal static class ScreenPicker
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool SetWindowPos(nint window, nint after, int x, int y, int width, int height, uint flags);
+
+    [DllImport("user32.dll")]
+    private static extern nint GetDC(nint window);
+
+    [DllImport("user32.dll")]
+    private static extern int ReleaseDC(nint window, nint dc);
 
     [DllImport("gdi32.dll", SetLastError = true)]
     private static extern bool BitBlt(nint dest, int x, int y, int width, int height, nint src, int srcX, int srcY, uint rasterOperation);
