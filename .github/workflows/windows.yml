@@ -1,7 +1,8 @@
 name: Windows MSIX
 on:
   push:
-    branches: [main, 'codex/windows-port']
+    branches: [main, 'codex/**']
+    tags: ['windows-v*']
     paths: ['Windows/**', 'Scripts/build-windows.ps1', '.github/workflows/windows.yml']
   workflow_dispatch:
 
@@ -25,6 +26,16 @@ jobs:
         run: |
           $cert = [Security.Cryptography.X509Certificates.X509Certificate2]::new("$env:RUNNER_TEMP/release/Shizi-Publisher.cer")
           ./Scripts/build-windows.ps1 -SigningThumbprint $cert.Thumbprint -Smoke -OutputDirectory "$env:RUNNER_TEMP/smoke"
+      - name: Install Chinese OCR language for the bilingual check
+        shell: pwsh
+        timeout-minutes: 7
+        continue-on-error: true
+        run: |
+          foreach ($feature in 'Language.Basic~~~zh-CN~0.0.1.0', 'Language.OCR~~~zh-CN~0.0.1.0') {
+            if ((Get-WindowsCapability -Online -Name $feature).State -ne 'Installed') {
+              Add-WindowsCapability -Online -Name $feature -ErrorAction Stop
+            }
+          }
       - name: Install packages, launch release and verify real OCR on Windows 11
         shell: pwsh
         run: ./Windows/Smoke/Test-Packages.ps1 -ReleaseDir "$env:RUNNER_TEMP/release" -SmokeDir "$env:RUNNER_TEMP/smoke"
@@ -34,3 +45,47 @@ jobs:
           path: ${{ runner.temp }}/release/
           if-no-files-found: error
           retention-days: 7
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/windows-v')
+    needs: package-and-test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-x64
+          path: release
+      - name: Publish the verified installer and its public certificate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#windows-v}"
+          msix="Shizi-${version}-Windows-x64.msix"
+          cd release
+          test -s "$msix"
+          test -s Shizi-Publisher.cer
+          notes="$RUNNER_TEMP/windows-release.md"
+          cat > "$notes" <<'EOF'
+          适用于 Windows 10 22H2 和 Windows 11。安装包内含 x64 桌面运行时，文字识别使用 Windows 本机 OCR。
+
+          ## 安装
+
+          1. 从下方 Assets 下载 MSIX 安装包和 `Shizi-Publisher.cer`。可在 PowerShell 用 `Get-FileHash 文件名 -Algorithm SHA256` 对照下方的校验值。
+          2. 本版使用项目自签名证书。如果你信任这个版本，双击公钥证书，选择「安装证书 → 本地计算机 → 将所有的证书都放入下列存储 → 受信任的人 (Trusted People)」。此步骤需要管理员权限。
+          3. 双击 MSIX 并选择「安装」。从开始菜单打开「拾字」，按 **Ctrl+Shift+2** 框选屏幕，或按 **Ctrl+O** 导入已有图片。
+          4. 在识别结果中拖选需要的文字，按 **Ctrl+C** 复制。可在窗口底部切换 OCR 语言。缺少中文时，点「语言设置」，安装所需的 OCR 组件后再返回拾字。
+
+          ## SHA-256
+
+          EOF
+          {
+            echo '```text'
+            sha256sum "$msix" Shizi-Publisher.cer
+            echo '```'
+          } >> "$notes"
+          gh release create "$GITHUB_REF_NAME" "$msix" Shizi-Publisher.cer --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --latest=false --title "拾字 ${version} · Windows" --notes-file "$notes"

@@ -10,12 +10,12 @@ interface IApplicationActivationManager {
     [PreserveSig] int ActivateApplication([MarshalAs(UnmanagedType.LPWStr)] string app, [MarshalAs(UnmanagedType.LPWStr)] string arguments, uint options, out uint pid);
 }
 public static class ShiziActivation {
-    public static int Start(string id) {
+    public static int Start(string id, string arguments) {
         var type = Type.GetTypeFromCLSID(new Guid("45ba127d-10a8-46ea-8ab7-56ea9078943c"), true);
         object instance = Activator.CreateInstance(type);
         try {
             uint pid;
-            Marshal.ThrowExceptionForHR(((IApplicationActivationManager)instance).ActivateApplication(id, null, 0, out pid));
+            Marshal.ThrowExceptionForHR(((IApplicationActivationManager)instance).ActivateApplication(id, arguments, 0, out pid));
             return checked((int)pid);
         } finally { Marshal.ReleaseComObject(instance); }
     }
@@ -30,7 +30,8 @@ try {
         $installed += $package.PackageFullName
         $report = Join-Path $env:LOCALAPPDATA "Packages/$($package.PackageFamilyName)/LocalState/smoke.txt"
         if ($item.name -like '*.Smoke' -and (Test-Path $report)) { Remove-Item -LiteralPath $report }
-        $appPid = [ShiziActivation]::Start("$($package.PackageFamilyName)!Shizi")
+        $argsForApp = if ($item.name -like '*.Smoke' -and $env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted') { '--ci-disposable-desktop' } else { '' }
+        $appPid = [ShiziActivation]::Start("$($package.PackageFamilyName)!Shizi", $argsForApp)
         if ($item.name -eq 'MingxAI.Shizi') {
             $process = Get-Process -Id $appPid
             if (!$process.WaitForInputIdle(30000)) { throw 'Installed release window did not start.' }

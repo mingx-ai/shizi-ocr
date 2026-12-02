@@ -101,6 +101,11 @@ internal static class ReleaseSmoke
                     ScreenPicker.GetSelection(start, start).IsEmpty, "Empty drag produced a selection.");
                 CheckMonitorComposition();
                 results.Add("PASS selection coordinates and cross-monitor pixel composition");
+                if (Environment.GetCommandLineArgs().Contains("--ci-disposable-desktop", StringComparer.Ordinal))
+                {
+                    await PickerSmoke.RunAsync();
+                    results.Add("PASS actual screen picker, selected pixels and cancellation on the CI desktop");
+                }
             }
             finally
             {

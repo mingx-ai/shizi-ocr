@@ -18,6 +18,6 @@
     <DefineConstants>$(DefineConstants);SHIZI_SMOKE</DefineConstants>
   </PropertyGroup>
   <ItemGroup Condition="'$(ShiziSmoke)' == 'true'">
-    <Compile Include="..\Smoke\ReleaseSmoke.cs" Link="ReleaseSmoke.cs" />
+    <Compile Include="..\Smoke\*.cs" Link="Smoke\%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>
